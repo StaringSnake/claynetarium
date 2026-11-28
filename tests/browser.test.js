@@ -33,7 +33,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await new Promise(resolve => server?.close(resolve) ?? resolve()); });
 
-async function opened(t, settings, init, fixWallTime = true) {
+async function opened(t, { keepWelcome = false, ...settings } = {}, init, fixWallTime = true) {
   const context = await browser.newContext(settings);
   t.after(() => context.close());
   const page = await context.newPage();
@@ -45,10 +45,15 @@ async function opened(t, settings, init, fixWallTime = true) {
   const response = await page.goto(url);
   assert.equal(response.status(), 200);
   await page.locator('#loading').waitFor({ state: 'hidden', timeout: 5000 });
+  if (!keepWelcome && await welcomeDialog(page).isVisible()) await button(page, 'Explore').click();
   return { page, errors, requests };
 }
 const region = page => page.getByRole('region', { name: 'Planetarium view' });
 const button = (page, name) => page.getByRole('button', { name, exact: true });
+const welcomeDialog = page => page.getByRole('dialog', { name: 'Welcome to Claynetarium' });
+const welcomeTravelDialog = page => page.getByRole('dialog', { name: 'Travel' });
+const hasFocus = (control, visible = true) => control.evaluate((element, visible) =>
+  element === document.activeElement && (!visible || element.matches(':focus-visible')), visible);
 async function openPanel(page, name) {
   const toggle = button(page, name);
   if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
@@ -59,6 +64,20 @@ async function captureLayout(page, name, folder = process.env.LAYOUT_SCREENSHOTS
   if (!folder) return;
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.screenshot({ path: `${folder}/${name}.png`, scale: 'css' });
+}
+async function centeredWelcome(page, dialog) {
+  const { width, height } = page.viewportSize();
+  const box = await dialog.boundingBox();
+  assert.ok(Math.abs(box.x + box.width / 2 - width / 2) <= 1, JSON.stringify(box));
+  assert.ok(Math.abs(box.y + box.height / 2 - height / 2) <= 1, JSON.stringify(box));
+  assert.ok(box.x >= 16 && box.y >= 16);
+  for (const target of await dialog.getByRole('button').all()) {
+    const size = await target.boundingBox();
+    assert.ok(size.width >= 44 && size.height >= 44, JSON.stringify(size));
+  }
+  assert.deepEqual(await page.evaluate(() => [
+    document.documentElement.scrollWidth, document.documentElement.scrollHeight,
+  ]), [width, height]);
 }
 function controlledFrames() {
   let now = 0, wall = Date.parse('2024-04-08T12:00:00.000Z'), callbacks = [];
@@ -89,7 +108,7 @@ function controlledFrames() {
 }
 const solarPicker = page => page.getByRole('combobox', { name: 'Center on a Solar System body' });
 async function inSolar(page) {
-  await heading(page, 'Solar System');
+  await page.locator('#view-name').getByText('Solar System', { exact: true }).waitFor();
   await page.locator('#space').waitFor({ state: 'visible' });
   for (const id of ['cheese', 'sky', 'site', 'coordinates', 'sky-panel']) {
     assert.equal(await page.locator(`#${id}`).isVisible(), false, id);
@@ -222,33 +241,85 @@ async function solarPixels(page, radius, names, focus = 'Sun') {
 }
 const allSolarBodies = ['Sun', ...solarReference[0][1].map(([body]) => body)];
 
-test('fresh live Solar System opens and reloads without cheese; keyboard dismissal and picking preserve playback', async t => {
-  const { page, errors, requests } = await opened(t, { viewport: { width: 1220, height: 900 } }, controlledFrames, false);
+test('centered desktop welcome contains keyboard focus; Travel, Explore and Earth entry preserve live playback', async t => {
+  const { page, errors, requests } = await opened(t, { keepWelcome: true, viewport: { width: 1220, height: 900 } }, controlledFrames, false);
   const frame = async date => page.evaluate(date => {
     window.setWallTime(date); window.stepFrames(1, 1000);
   }, date);
   await inSolar(page);
-  const welcome = page.getByRole('region', { name: 'Welcome to the Solar System' });
+  const welcome = welcomeDialog(page), travel = welcomeTravelDialog(page);
+  await centeredWelcome(page, welcome);
+  assert.ok(await hasFocus(button(page, 'Explore')));
+  const session = await page.context().newCDPSession(page);
+  const { nodes } = await session.send('Accessibility.getFullAXTree');
+  assert.ok(nodes.some(node => !node.ignored && node.role?.value === 'dialog' &&
+    node.name?.value === 'Welcome to Claynetarium'));
+  assert.ok(!nodes.some(node => !node.ignored && node.role?.value === 'button' && node.name?.value === 'Location'),
+    'the modal excludes background controls from accessibility navigation');
+  await page.locator('#location-toggle').focus();
+  assert.ok(await hasFocus(button(page, 'Explore')));
+  await page.locator('#viewport').evaluate(scene => {
+    scene.addEventListener('pointerdown', () => { scene.dataset.receivedPointer = 'yes'; }, { once: true });
+  });
+  const sceneBox = await page.locator('#viewport').boundingBox();
+  await page.mouse.click(sceneBox.x + 24, sceneBox.y + 80);
+  assert.equal(await page.locator('#viewport').getAttribute('data-received-pointer'), null);
+  assert.ok(await hasFocus(button(page, 'Explore'), false), 'backdrop click does not drop focus');
+  await frame(fixed);
+  await frame('2024-04-08T12:00:01.000Z');
+  const save = async name => {
+    if (process.env.WELCOME_SCREENSHOTS) await page.screenshot({
+      path: `${process.env.WELCOME_SCREENSHOTS}/desktop-${name}.png`, scale: 'css',
+    });
+  };
+  await page.keyboard.press('Shift+Tab');
+  assert.ok(await hasFocus(button(page, 'Travel')));
+  await page.keyboard.press('Tab');
+  assert.ok(await hasFocus(button(page, 'Explore')));
+  await save('welcome');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await centeredWelcome(page, travel);
+  assert.match(await travel.textContent(), /alien cheese station/);
+  assert.deepEqual(await travel.getByRole('button').allTextContents(), ['Earth', 'Moon', 'Back']);
+  assert.ok(await hasFocus(button(page, 'Earth')));
+  await save('travel');
+  await page.keyboard.press('Enter');
+  await travel.getByRole('status').getByText(/Earth ride isn’t available/).waitFor();
+  await page.keyboard.press('Shift+Tab');
+  assert.ok(await hasFocus(button(page, 'Back')));
+  await page.keyboard.press('Tab');
+  assert.ok(await hasFocus(button(page, 'Earth')));
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Space');
+  await travel.getByRole('status').getByText(/Moon ride from the station isn’t available/).waitFor();
+  await frame('2024-04-08T12:00:02.000Z');
+  assert.equal(await clock(page), '2024-04-08T12:00:02.000Z');
+  assert.ok(await page.evaluate(() => window.solarDraws >= 3), 'the Solar System keeps painting behind the dialog');
+  await page.keyboard.press('Escape');
   await welcome.waitFor();
+  assert.ok(await hasFocus(button(page, 'Travel')));
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Enter');
+  await welcome.waitFor({ state: 'hidden' });
+  await inSolar(page);
+  assert.equal(await clock(page), '2024-04-08T12:00:02.000Z');
   const picker = solarPicker(page);
+  assert.ok(await hasFocus(picker));
   assert.equal(await picker.inputValue(), 'Sun');
   assert.deepEqual(await picker.locator('option').allTextContents(),
     ['Sun', 'Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune', 'Pluto (dwarf planet)']);
-  await frame(fixed);
   await page.getByText('Not to scale', { exact: true }).waitFor();
   await openPanel(page, 'Time');
   assert.ok(await button(page, 'Pause').isEnabled());
   await page.getByLabel('Playback speed').selectOption('3600');
   await button(page, 'Close Time').click();
-  await button(page, 'Explore').press('Enter');
-  assert.ok(await picker.evaluate(el => el === document.activeElement && el.matches(':focus-visible')));
-  await welcome.waitFor({ state: 'hidden' });
-  await frame('2024-04-08T12:00:01.000Z');
-  assert.equal(await clock(page), '2024-04-08T13:00:00.000Z');
+  await frame('2024-04-08T12:00:03.000Z');
+  assert.equal(await clock(page), '2024-04-08T13:00:02.000Z');
   await picker.press('p');
   assert.equal(await picker.inputValue(), 'Pluto');
-  await frame('2024-04-08T12:00:02.000Z');
-  assert.equal(await clock(page), '2024-04-08T14:00:00.000Z');
+  await frame('2024-04-08T12:00:04.000Z');
+  assert.equal(await clock(page), '2024-04-08T14:00:02.000Z');
   await button(page, 'Full system').press('Enter');
   assert.equal(await picker.inputValue(), 'Sun');
   await earthEntry(page, 'Try demo sky');
@@ -258,37 +329,70 @@ test('fresh live Solar System opens and reloads without cheese; keyboard dismiss
   await page.evaluate(() => window.stepFrames(2, 0));
   await inEarthSky(page);
   assert.ok(await region(page).evaluate(el => el === document.activeElement));
-  assert.equal(await clock(page), '2024-04-08T14:00:00.000Z');
+  assert.equal(await clock(page), '2024-04-08T14:00:02.000Z');
   assert.equal(await page.getByLabel('Playback speed').inputValue(), '3600');
   assert.deepEqual(requests, ['', 'styles.css', 'app.js'].map(path => ['GET', url + path]));
   await page.reload();
-  await inSolar(page);
   await welcome.waitFor();
+  await page.keyboard.press('Escape');
+  await welcome.waitFor({ state: 'hidden' });
+  await inSolar(page);
+  assert.ok(await hasFocus(picker));
   assert.equal(await picker.inputValue(), 'Sun');
   assert.deepEqual(errors, []);
 });
 
-test('Escape dismisses the visible welcome from body focus without taking over other controls', async t => {
-  const { page, errors } = await opened(t, {});
+test('phone welcome and Travel fit the viewport and support touch Back and Explore', async t => {
+  const { page, errors } = await opened(t, {
+    ...devices['iPhone 13'], viewport: { width: 390, height: 664 }, keepWelcome: true,
+  }, () => {
+    window.locationCalls = 0;
+    navigator.geolocation.getCurrentPosition = () => window.locationCalls++;
+  });
   await inSolar(page);
-  const welcome = page.getByRole('region', { name: 'Welcome to the Solar System' });
-  await welcome.waitFor();
-  assert.equal(await page.evaluate(() => document.activeElement.tagName), 'BODY');
-  await page.keyboard.press('Escape');
-  assert.equal(await welcome.isVisible(), false, 'Escape from body dismisses the welcome');
-  assert.ok(await solarPicker(page).evaluate(el => el === document.activeElement && el.matches(':focus-visible')));
+  const welcome = welcomeDialog(page), travel = welcomeTravelDialog(page);
+  const before = await page.locator('#viewport').boundingBox();
+  await centeredWelcome(page, welcome);
+  if (process.env.WELCOME_SCREENSHOTS) await captureLayout(page, 'phone-welcome', process.env.WELCOME_SCREENSHOTS);
+  await button(page, 'Travel').tap();
+  await centeredWelcome(page, travel);
+  assert.ok(await hasFocus(button(page, 'Earth'), false));
+  await button(page, 'Earth').tap();
+  await travel.getByRole('status').getByText(/choose Explore, then Location/).waitFor();
+  if (process.env.WELCOME_SCREENSHOTS) await captureLayout(page, 'phone-travel', process.env.WELCOME_SCREENSHOTS);
+  await button(page, 'Back').tap();
+  assert.ok(await hasFocus(button(page, 'Travel'), false));
+  await button(page, 'Travel').tap();
+  assert.equal(await travel.getByRole('status').textContent(), '');
+  await page.setViewportSize({ width: 320, height: 568 });
+  await centeredWelcome(page, travel);
+  await button(page, 'Moon').tap();
+  await travel.getByRole('status').getByText(/Moon ride from the station isn’t available/).waitFor();
+  await button(page, 'Back').tap();
+  await centeredWelcome(page, welcome);
+  await page.setViewportSize({ width: 390, height: 664 });
+  await button(page, 'Explore').tap();
+  assert.ok(await hasFocus(solarPicker(page), false));
+  assert.deepEqual(await region(page).boundingBox(), before);
+  assert.equal(await clock(page), fixed);
+  await earthEntry(page, 'Pick a place', 'tap');
+  await chooseCity(page, 'London');
+  await inEarthSky(page);
+  assert.equal(await clock(page), fixed);
+  assert.equal(await page.evaluate(() => window.locationCalls), 0);
+  assert.deepEqual(errors, []);
+});
 
-  await page.reload();
-  await welcome.waitFor();
-  await solarPicker(page).press('Escape');
-  assert.equal(await welcome.isVisible(), true, 'the native picker keeps its Escape behavior');
-  await openPanel(page, 'Time');
-  await button(page, 'Close Time').press('Escape');
-  await welcome.waitFor();
-  assert.ok(await button(page, 'Time').evaluate(el => el === document.activeElement));
-  await page.keyboard.press('Escape');
-  assert.equal(await welcome.isVisible(), false);
-  assert.ok(await button(page, 'Time').evaluate(el => el === document.activeElement));
+test('WebGL loss while welcome Travel is open releases focus to the existing Earth picker', async t => {
+  const { page, errors } = await opened(t, { keepWelcome: true });
+  await button(page, 'Travel').click();
+  await page.locator('#space').evaluate(canvas => canvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());
+  await fallback(page);
+  assert.match(await page.locator('#compatibility').textContent(), /needs WebGL 2/);
+  assert.ok(await hasFocus(button(page, 'Close Location'), false));
+  await button(page, 'Try demo sky').click();
+  await inEarthSky(page);
+  assert.equal(await clock(page), fixed);
   assert.deepEqual(errors, []);
 });
 
@@ -318,7 +422,6 @@ test('solar render work is bounded and paused clock edits repaint without waitin
   assert.equal(await draws(1, 1), 1, 'editing while paused draws on the very next frame');
   assert.match(await clock(page), /^2040-01-01T/);
   await button(page, 'Close Time').click();
-  await button(page, 'Explore').click();
   await button(page, 'Inner planets').click();
   assert.ok(await draws(1, 1) > 0, 'zoom repaints without another time change');
   assert.deepEqual(errors, []);
@@ -396,7 +499,6 @@ test('fixed-time Solar pixels follow the Sun as the camera orbits Mars and Pluto
   await openPanel(page, 'View');
   await button(page, 'Orbit paths').click();
   await button(page, 'Close View').click();
-  if (await button(page, 'Explore').isVisible()) await button(page, 'Explore').click();
   const scene = region(page), pick = solarPicker(page);
   const { width, height } = await scene.boundingBox();
   let theta = Math.atan2(.18, .33), latitude = Math.asin(.93 / Math.hypot(.18, .93, .33));
@@ -487,7 +589,6 @@ for (const phone of [false, true]) test(`orbit guides render and can be picked o
   await openPanel(page, 'Time');
   await button(page, 'Pause')[act]();
   await button(page, 'Close Time')[act]();
-  await button(page, 'Explore')[act]();
   await step();
   const { x, y, width, height } = await scene.boundingBox();
   const camera = solarCamera(width, height, FULL_SYSTEM, new Vector3());
@@ -641,6 +742,7 @@ for (const phone of [false, true]) test(`orbit guides render and can be picked o
   await paths[act]();
   await page.reload();
   await inSolar(page);
+  await button(page, 'Explore')[act]();
   await openPanel(page, 'View');
   assert.equal(await paths.getAttribute('aria-pressed'), 'true', 'a new visit defaults back to on');
   assert.deepEqual(errors, []);
@@ -648,8 +750,8 @@ for (const phone of [false, true]) test(`orbit guides render and can be picked o
 
 for (const phone of [false, true]) test(`3D Solar System framing and zoom on ${phone ? 'phone' : 'desktop'}`, async t => {
   const { page, errors } = await opened(t, phone ?
-    { ...devices['iPhone 13'], viewport: { width: 390, height: 664 }, reducedMotion: 'reduce' } :
-    { viewport: { width: 1220, height: 900 }, reducedMotion: 'reduce' }, phone ? watchOrbitBake : undefined);
+    { ...devices['iPhone 13'], viewport: { width: 390, height: 664 }, reducedMotion: 'reduce', keepWelcome: true } :
+    { viewport: { width: 1220, height: 900 }, reducedMotion: 'reduce', keepWelcome: true }, phone ? watchOrbitBake : undefined);
   const act = phone ? 'tap' : 'click';
   await inSolar(page);
   await captureSolar(page, `${phone ? 'phone' : 'desktop'}-welcome`);
@@ -709,7 +811,6 @@ test('normal Solar focus glides from the painted view, tracks the latest selecti
   await openPanel(page, 'Time');
   await button(page, 'Pause').click();
   await button(page, 'Close Time').click();
-  await button(page, 'Explore').click();
   await step(1);
   const sunCenter = await solarPoint(page, FULL_SYSTEM, 'Sun');
   // At the fixed instant this view angle puts Mercury directly in front of the Sun.
@@ -809,7 +910,6 @@ test('a phone body tap animates, then switching to reduced motion finishes on th
   await openPanel(page, 'Time');
   await button(page, 'Pause').tap();
   await button(page, 'Close Time').tap();
-  await button(page, 'Explore').tap();
   await button(page, 'Inner planets').tap();
   await draws(2, 16);
   const inner = (await solarPixels(page, INNER_SYSTEM, ['Sun'])).Sun.diameter;
@@ -836,7 +936,6 @@ test('phone Solar drag and pinch do not pick, and a body tap follows directly wi
   const picker = solarPicker(page);
   const scene = region(page);
   const session = await page.context().newCDPSession(page);
-  await button(page, 'Explore').tap();
   await button(page, 'Inner planets').tap();
   await step(2); // Compare the same fully initialized scene before and after the gesture.
   // Clip above the overlays so transient touch feedback stays out of the
@@ -894,11 +993,12 @@ test('phone Solar drag and pinch do not pick, and a body tap follows directly wi
 });
 
 test('desktop viewport panels open and dismiss without resetting aim or paused time', async t => {
-  const { page, errors } = await opened(t, { viewport: { width: 1220, height: 900 }, reducedMotion: 'reduce' });
-  const location = button(page, 'Location');
+  const { page, errors } = await opened(t, { viewport: { width: 1220, height: 900 }, reducedMotion: 'reduce', keepWelcome: true });
   await inSolar(page);
-  assert.equal(await location.getAttribute('aria-expanded'), 'false');
   await captureLayout(page, 'desktop-first-visit');
+  await button(page, 'Explore').click();
+  const location = button(page, 'Location');
+  assert.equal(await location.getAttribute('aria-expanded'), 'false');
   await earthEntry(page, 'Try demo sky');
   assert.equal(await location.getAttribute('aria-expanded'), 'false');
   const scene = region(page);
@@ -959,9 +1059,10 @@ test('desktop viewport panels open and dismiss without resetting aim or paused t
 });
 
 test('phone panels stay in the viewport and scroll without changing telescope zoom', async t => {
-  const { page, errors } = await opened(t, { ...devices['iPhone 13'], defaultBrowserType: undefined, reducedMotion: 'reduce' });
+  const { page, errors } = await opened(t, { ...devices['iPhone 13'], defaultBrowserType: undefined, reducedMotion: 'reduce', keepWelcome: true });
   await inSolar(page);
   await captureLayout(page, 'phone-first-visit');
+  await button(page, 'Explore').tap();
   await earthEntry(page, 'Try demo sky', 'tap');
   await inEarthSky(page);
   const scene = region(page);
@@ -1653,6 +1754,7 @@ test('WebGL unavailable leaves working sky, clock and manual location', async t 
   t.diagnostic(`Startup offscreen ellipse draws: ${textureEllipses}`);
   assert.ok(textureEllipses <= 2000, `startup texture exceeds the 2000-ellipse budget: ${textureEllipses}`);
   assert.match(await page.locator('#compatibility').textContent(), /needs WebGL 2/);
+  if (process.env.WELCOME_SCREENSHOTS) await captureLayout(page, 'desktop-no-webgl', process.env.WELCOME_SCREENSHOTS);
   await captureSolar(page, 'desktop-no-webgl');
   await captureLayout(page, 'desktop-no-webgl');
   await button(page, 'Use my location').click();

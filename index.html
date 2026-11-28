@@ -31,12 +31,26 @@
         </div>
       </div>
       <div class="stage">
-      <section class="panel solar-welcome" id="solar-welcome" aria-labelledby="welcome-title" hidden>
-        <div class="panel-head"><h2 id="welcome-title">Welcome to the Solar System</h2></div>
-        <p>Watch the Sun, eight planets, and Pluto in 3D.</p>
-        <p class="muted">Click, tap, or use the body picker to follow a world. Open Location to see the sky from Earth.</p>
-        <div class="actions"><button id="explore-solar" class="primary" type="button">Explore</button></div>
-      </section>
+      <dialog class="solar-welcome" id="solar-welcome" aria-labelledby="welcome-title" aria-describedby="welcome-intro">
+        <div id="welcome-home">
+          <h2 id="welcome-title">Welcome to Claynetarium</h2>
+          <p id="welcome-intro">Explore a handmade Solar System built around real astronomy. Orbit planets or look up from the surface of Earth or the Moon.</p>
+          <div class="actions">
+            <button id="explore-solar" class="primary" type="button" autofocus>Explore</button>
+            <button id="welcome-travel" type="button">Travel</button>
+          </div>
+        </div>
+        <div id="welcome-destinations" hidden>
+          <h2 id="destinations-title">Travel</h2>
+          <p id="destinations-intro">Guided rides depart from the alien cheese station. Neither route is available yet.</p>
+          <div class="actions">
+            <button id="welcome-earth" type="button">Earth</button>
+            <button id="welcome-moon" type="button">Moon</button>
+            <button id="welcome-back" type="button">Back</button>
+          </div>
+          <p class="muted" id="welcome-route-status" role="status"></p>
+        </div>
+      </dialog>
       <section class="panel" id="location-panel" aria-labelledby="site-title" hidden>
         <div class="panel-head"><h2 id="site-title">Location</h2><button type="button" class="panel-close" aria-label="Close Location">Close</button></div>
         <p id="choose-site">Choose a location to see the sky from Earth.</p>
