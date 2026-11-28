@@ -27,9 +27,10 @@ const DRAG_THRESHOLD = 5;
 let dragged = false, telescopePinch = null, solarPinch = false;
 const solar = { focus: 0, radius: FULL_SYSTEM, ...SOLAR_ORIENTATION };
 const solarBody = $('solar-body'), welcome = $('solar-welcome'), explore = $('explore-solar');
+const welcomeHome = $('welcome-home'), welcomeDestinations = $('welcome-destinations');
+const welcomeTravel = $('welcome-travel'), welcomeEarth = $('welcome-earth'), welcomeBack = $('welcome-back');
 const solarPaths = $('solar-paths');
 let showSolarPaths = true, pendingSolarHover;
-let welcomeDismissed = false;
 let solarSample, solarInstant, solarSampleTime;
 const orbit = { theta: 0, latitude: 0, distance: 4.3, focus: 'earth', overview: false };
 const options = { glare: 1, labels: true, lines: true };
@@ -46,8 +47,6 @@ let solarRenderer;
 const panelToggles = ['location-toggle', 'time-toggle', 'travel-toggle', 'view-toggle'].map($);
 const panelFor = toggle => $(toggle.getAttribute('aria-controls'));
 let openPanel = null;
-
-function updateWelcome() { welcome.hidden = mode !== 'solar' || welcomeDismissed || Boolean(openPanel); }
 
 function showPanel(toggle, focus = true) {
   clearSolarHover();
@@ -66,7 +65,6 @@ function showPanel(toggle, focus = true) {
   } else if (focus && previous) {
     (previous.hidden ? view : previous).focus({ preventScroll: true });
   }
-  updateWelcome();
 }
 
 for (const toggle of panelToggles) {
@@ -79,14 +77,6 @@ document.querySelector('.observatory').addEventListener('keydown', event => {
     showPanel(null);
   }
 });
-document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.defaultPrevented || welcome.hidden ||
-      event.target.closest?.('input, select, textarea, [contenteditable], dialog, [role="dialog"]')) return;
-  event.preventDefault();
-  const focused = document.activeElement;
-  dismissWelcome(focused === document.body || welcome.contains(focused));
-});
-
 function notice(id, message) {
   $(id).textContent = message;
   $(id).hidden = !message;
@@ -95,12 +85,14 @@ function notice(id, message) {
 function noGlobe() {
   const needsLocation = !site;
   const interrupted = Boolean(ride);
+  const wasInWelcome = welcome.open;
+  if (wasInWelcome) welcome.close();
   clearSolarHover();
   globe = rocket = solarRenderer = null; mode = 'surface'; flight = null;
   if (interrupted) cancelRide('3D was interrupted. You are still at the departure site and your clock was not reset.');
   showCompatibility();
   setPin(false);
-  if (needsLocation) showPanel($('location-toggle'), document.activeElement !== document.body);
+  if (needsLocation) showPanel($('location-toggle'), wasInWelcome || document.activeElement !== document.body);
 }
 
 const skyRenderer = skyView(skyCanvas);
@@ -383,14 +375,22 @@ function viewControls() {
     clearSolarHover();
     solarRenderer?.cancelFocus();
   }
-  updateWelcome();
   dirty = true;
 }
 
-function dismissWelcome(moveFocus) {
-  welcomeDismissed = true;
-  updateWelcome();
-  if (moveFocus) solarBody.focus({ preventScroll: true });
+function dismissWelcome() {
+  welcome.close();
+  solarBody.focus({ preventScroll: true });
+}
+
+function showWelcomeDestinations(show) {
+  welcomeHome.hidden = show;
+  welcomeDestinations.hidden = !show;
+  welcome.setAttribute('aria-labelledby', show ? 'destinations-title' : 'welcome-title');
+  welcome.setAttribute('aria-describedby', show ? 'destinations-intro' : 'welcome-intro');
+  $('welcome-route-status').textContent = '';
+  welcome.scrollTop = 0;
+  (show ? welcomeEarth : welcomeTravel).focus();
 }
 
 function solarPresetRadius() {
@@ -422,7 +422,6 @@ function centerSolar(focus, { radius = focus === 0 ? FULL_SYSTEM : 2.65 * solarB
 
 function followSolar(focus) {
   if (focus < 0 || mode !== 'solar') return;
-  welcomeDismissed = true;
   showPanel(null, false);
   if (focus !== solar.focus || focus === 0) centerSolar(focus, { animate: focus !== solar.focus });
 }
@@ -437,7 +436,38 @@ solarPaths.addEventListener('click', () => {
   solarRenderer.setGuides(showSolarPaths);
   dirty = true;
 });
-explore.addEventListener('click', () => dismissWelcome(true));
+explore.addEventListener('click', dismissWelcome);
+welcomeTravel.addEventListener('click', () => showWelcomeDestinations(true));
+welcomeBack.addEventListener('click', () => showWelcomeDestinations(false));
+welcomeEarth.addEventListener('click', () => {
+  $('welcome-route-status').textContent = 'The Earth ride isn’t available yet. To see the Earth sky, choose Explore, then Location.';
+});
+$('welcome-moon').addEventListener('click', () => {
+  $('welcome-route-status').textContent = 'The Moon ride from the station isn’t available yet.';
+});
+welcome.addEventListener('cancel', event => {
+  event.preventDefault();
+  if (welcomeDestinations.hidden) dismissWelcome();
+  else showWelcomeDestinations(false);
+});
+welcome.addEventListener('pointerdown', event => {
+  if (event.target !== welcome) return;
+  const { left, right, top, bottom } = welcome.getBoundingClientRect();
+  // A backdrop press is retargeted to the dialog; keep it from dropping focus to the body.
+  if (event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom) {
+    event.preventDefault();
+  }
+});
+document.addEventListener('keydown', event => {
+  if (!welcome.open || event.key !== 'Tab' || event.defaultPrevented) return;
+  // Keep Tab in the dialog, including at the edges where focus could leave for browser chrome.
+  const first = welcomeDestinations.hidden ? explore : welcomeEarth;
+  const last = welcomeDestinations.hidden ? welcomeTravel : welcomeBack;
+  if (welcome.contains(event.target) && event.target !== welcome &&
+      event.target !== (event.shiftKey ? first : last)) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first).focus();
+});
 $('solar-zoom-preset').addEventListener('click', () => centerSolar(0, { radius: solarPresetRadius() }));
 
 function frameEarth() {
@@ -976,6 +1006,7 @@ if (globe) {
   $('title').textContent = 'Solar System';
 } else noGlobe();
 listCities(); viewControls(); resize(); updateReadouts();
+if (mode === 'solar') welcome.showModal();
 requestAnimationFrame(tick);
 new ResizeObserver(queueResize).observe(view);
 window.addEventListener('resize', queueResize);
