@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { radial } from './globe-view.js';
 import { clayFlag, cloud, landingTerrain, starField } from './rocket-set.js';
-import { cheeseAlien, clayPalette, clayRocket } from './rocket-models.js';
+import { cheeseAlien, cheeseStation, clayPalette, clayRocket } from './rocket-models.js';
 
 const V = (x, y, z) => new T.Vector3(x, y, z);
 const up = V(0, 1, 0), laneNormal = V(0, 0, 1);
@@ -48,7 +48,7 @@ export function rocketView(renderer, surfaces) {
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = .009;
   scene.add(shadow);
-  let start, end, spaceAttitude;
+  let start, end, spaceAttitude, stationModel, fromCheeseStation = false;
 
   function body(x, radius, material) {
     const globe = new T.Mesh(new T.SphereGeometry(radius, 96, 60), material);
@@ -69,6 +69,8 @@ export function rocketView(renderer, surfaces) {
   }
 
   function begin(earthSite, moonSite, returning) {
+    fromCheeseStation = false;
+    soil.moon.visible = moon.globe.visible = true;
     surfaces.request(true);
     const earthNormal = radial(earthSite.lon * RAD, earthSite.lat * RAD);
     earth.globe.quaternion.setFromUnitVectors(earthNormal, laneNormal);
@@ -77,7 +79,29 @@ export function rocketView(renderer, surfaces) {
     const earthStation = station(earth, earthSite, soil.earth);
     const moonStation = station(moon, moonSite, soil.moon);
     [start, end] = returning ? [moonStation, earthStation] : [earthStation, moonStation];
-    spaceAttitude = new T.Quaternion().setFromAxisAngle(laneNormal, returning ? 1.21 : -1.21);
+    aimRoute(returning ? 1.21 : -1.21);
+  }
+
+  function beginFromCheeseStation(earthSite) {
+    fromCheeseStation = true;
+    surfaces.request(false);
+    earth.globe.quaternion.setFromUnitVectors(radial(earthSite.lon * RAD, earthSite.lat * RAD), laneNormal);
+    end = station(earth, earthSite, soil.earth);
+    soil.moon.visible = moon.globe.visible = false;
+    if (!stationModel) {
+      stationModel = cheeseStation(clay);
+      scene.add(stationModel);
+    }
+    start = {
+      center: V(12, -12, 0), position: V(12, 0, 0),
+      normal: up, attitude: new T.Quaternion(), contactRadius: 12,
+    };
+    stationModel.position.copy(start.position);
+    aimRoute(1.21);
+  }
+
+  function aimRoute(roll) {
+    spaceAttitude = new T.Quaternion().setFromAxisAngle(laneNormal, roll);
     effects.position.copy(end.position);
     effects.quaternion.copy(end.attitude);
   }
@@ -98,13 +122,18 @@ export function rocketView(renderer, surfaces) {
   const terminal = new T.Quaternion(), arc = new T.Quaternion();
   const floorFacing = new T.Quaternion().setFromAxisAngle(V(1, 0, 0), -Math.PI / 2);
   const departureCam = V(-3.9, 2.95, 8.9), arrivalCam = V(3.4, 3.2, 9.6);
+  const stationCam = V(4.3, 3.1, 11);
   const laneRadius = 36;
   function draw(ms) {
     const t = Math.max(0, ms / 1000);
     const coast = t >= liftEnd && t < coastEnd;
     const leaving = t < liftEnd;
+    const stationDeparture = fromCheeseStation && leaving;
+    if (stationModel) stationModel.visible = stationDeparture;
     const site = leaving ? start : end;
-    const launch = t / liftEnd, approach = (contact - t) / (contact - coastEnd);
+    const launchHold = stationDeparture ? .75 : 0;
+    const launch = (t - launchHold) / (liftEnd - launchHold);
+    const approach = (contact - t) / (contact - coastEnd);
     const altitude = smoothstep(leaving ? launch : approach, 0, 1);
     const spaceMix = coast ? 1 : smoothstep(altitude, .13, .88);
     if (coast) {
@@ -129,13 +158,16 @@ export function rocketView(renderer, surfaces) {
 
     const toward = Math.sign(end.center.x - start.center.x);
     const arrivalPull = smoothstep(t, contact - .35, eject + .68);
-    chase.copy(leaving ? departureCam : arrivalCam).applyQuaternion(site.attitude);
+    const terminalCamera = stationDeparture ? stationCam : leaving ? departureCam : arrivalCam;
+    chase.copy(terminalCamera).applyQuaternion(site.attitude);
     // Back the phone camera away just enough to keep the ship and flag in the same shot.
     cursor.set(-toward * 2.7, 4 + 2 * Math.sin(t * .7), lens.aspect < 1.15 ? 19 : 15.5);
     chase.lerp(cursor, spaceMix);
-    chase.multiplyScalar(1 + .35 * Math.sin(Math.PI * spaceMix));
+    chase.multiplyScalar((1 + .35 * Math.sin(Math.PI * spaceMix)) *
+      (stationDeparture && lens.aspect < 1.15 ? lerp(1.27, 1, spaceMix) : 1));
     lens.position.copy(position).add(chase);
     cursor.set(lerp(.22, 1.56, arrivalPull), lerp(1.52, 1.40, arrivalPull), .29).applyQuaternion(site.attitude);
+    if (stationDeparture) cursor.set(0, 1, .29);
     target.copy(cursor).lerp(V(toward * (lens.aspect < 1.15 ? 8 : 3.5), .25, -9), spaceMix ** 1.8).add(position);
     if (!coast) target.addScaledVector(site.normal, -.12 * altitude * (laneRadius - site.contactRadius) * (1 - spaceMix));
     lens.up.copy(up).applyQuaternion(site.attitude).lerp(up, spaceMix).normalize();
@@ -160,7 +192,7 @@ export function rocketView(renderer, surfaces) {
     flag.update(t, smoothstep(t, burst, unfurl + .12), smoothstep(t, unfurl, planted));
     renderer.render(scene, lens);
 
-    if (t < liftEnd) return 'Launch';
+    if (t < liftEnd) return stationDeparture ? 'Station departure' : 'Launch';
     if (t < coastEnd) return 'Across space';
     if (t < contact) return 'Descent';
     if (t < eject) return 'Touchdown';
@@ -170,5 +202,5 @@ export function rocketView(renderer, surfaces) {
     return 'Flag planted';
   }
 
-  return { begin, resize, draw };
+  return { begin, beginFromCheeseStation, resize, draw };
 }

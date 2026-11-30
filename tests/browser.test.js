@@ -285,7 +285,15 @@ test('centered desktop welcome contains keyboard focus; Travel, Explore and Eart
   assert.ok(await hasFocus(button(page, 'Earth')));
   await save('travel');
   await page.keyboard.press('Enter');
-  await travel.getByRole('status').getByText(/Earth ride isn’t available/).waitFor();
+  const landing = page.getByRole('dialog', { name: 'Choose an Earth landing site' });
+  await landing.waitFor();
+  assert.ok(await hasFocus(button(page, 'Pick a place')));
+  await page.keyboard.press('Shift+Tab');
+  assert.ok(await hasFocus(button(page, 'Back')));
+  await page.keyboard.press('Tab');
+  assert.ok(await hasFocus(button(page, 'Pick a place')));
+  await page.keyboard.press('Escape');
+  await travel.waitFor();
   await page.keyboard.press('Shift+Tab');
   assert.ok(await hasFocus(button(page, 'Back')));
   await page.keyboard.press('Tab');
@@ -358,8 +366,9 @@ test('phone welcome and Travel fit the viewport and support touch Back and Explo
   await centeredWelcome(page, travel);
   assert.ok(await hasFocus(button(page, 'Earth'), false));
   await button(page, 'Earth').tap();
-  await travel.getByRole('status').getByText(/choose Explore, then Location/).waitFor();
+  await centeredWelcome(page, page.getByRole('dialog', { name: 'Choose an Earth landing site' }));
   if (process.env.WELCOME_SCREENSHOTS) await captureLayout(page, 'phone-travel', process.env.WELCOME_SCREENSHOTS);
+  await button(page, 'Back').tap();
   await button(page, 'Back').tap();
   assert.ok(await hasFocus(button(page, 'Travel'), false));
   await button(page, 'Travel').tap();
@@ -393,6 +402,212 @@ test('WebGL loss while welcome Travel is open releases focus to the existing Ear
   await button(page, 'Try demo sky').click();
   await inEarthSky(page);
   assert.equal(await clock(page), fixed);
+  assert.deepEqual(errors, []);
+});
+
+const earthLandingDialog = page => page.getByRole('dialog', { name: 'Choose an Earth landing site' });
+const confirmEarthDialog = page => page.getByRole('dialog', { name: 'Confirm Earth landing' });
+async function openEarthLanding(page, gesture = 'click') {
+  await button(page, 'Travel')[gesture]();
+  await button(page, 'Earth')[gesture]();
+  await earthLandingDialog(page).waitFor();
+}
+
+for (const phone of [false, true]) {
+  test(`normal station ride shows departure and Earth landing on ${phone ? 'phone' : 'desktop'}`, { timeout: 60000 }, async t => {
+    const { page, requests, errors } = await opened(t, {
+      ...(phone ? devices['iPhone 13'] : {}), keepWelcome: true,
+      viewport: phone ? { width: 390, height: 664 } : { width: 1280, height: 720 },
+    }, controlledFrames, false);
+    const gesture = phone ? 'tap' : 'click';
+    const step = (count, delta) => page.evaluate(async ([count, delta]) => {
+      const gl = document.getElementById('space').getContext('webgl2');
+      for (let i = 0; i < count; i++) {
+        window.stepFrames(1, delta);
+        gl.finish();
+        await scheduler.yield();
+      }
+    }, [count, delta]);
+    const folder = process.env.STATION_SCREENSHOTS;
+    const save = async shot => {
+      if (folder) await page.screenshot({
+        path: `${folder}/${phone ? 'phone' : 'desktop'}-${shot}.png`, scale: 'css',
+      });
+    };
+    await step(2, 0);
+    await openEarthLanding(page, gesture);
+    await save('picker');
+    const name = phone ? 'Reykjavík · demo sky' : 'Tokyo';
+    if (phone) await button(page, 'Try demo sky').tap();
+    else {
+      await button(page, 'Pick a place').click();
+      await page.getByRole('searchbox', { name: 'Search built-in cities' }).fill('Tokyo');
+      await button(page, 'Select').click();
+    }
+    await confirmEarthDialog(page).getByText(name, { exact: true }).waitFor();
+    await centeredWelcome(page, confirmEarthDialog(page));
+    await save('confirm');
+    await inSolar(page);
+    assert.equal(await clock(page), fixed);
+    assert.equal(await page.locator('#site').textContent(), '');
+    assert.ok(await hasFocus(button(page, 'Launch to Earth'), false));
+    await button(page, 'Launch to Earth')[gesture]();
+    await heading(page, 'Rocket ride');
+    assert.match(await rocket(page).textContent(), new RegExp(`Station departure · Alien cheese station → ${name}`));
+    assert.ok(await hasFocus(skipRide(page), false));
+    assert.equal(await page.locator('#site').textContent(), '');
+    await step(2, 100);
+    const dimensions = await page.locator('#space').evaluate(canvas => [
+      canvas.clientWidth, canvas.clientHeight, canvas.width, canvas.height,
+    ]);
+    t.diagnostic(`Ride CSS ${dimensions[0]}×${dimensions[1]}, buffer ${dimensions[2]}×${dimensions[3]}`);
+    assert.ok(dimensions[2] <= 3072 && dimensions[3] <= 2160);
+    await save('departure');
+    await step(4, 300);
+    await save('lift-off');
+
+    await openPanel(page, 'Time');
+    await page.getByLabel('Playback speed').selectOption('60');
+    await page.getByRole('button', { name: 'Close Time' }).click();
+    const before = Date.parse(await clock(page));
+    const rideHeight = () => page.locator('#space').evaluate(canvas => canvas.clientHeight);
+    const departureHeight = await rideHeight();
+    await step(7, 300);
+    assert.equal(await page.locator('#ride-phase').textContent(), 'Across space');
+    await step(10, 300);
+    assert.equal(await page.locator('#ride-phase').textContent(), 'Descent');
+    assert.equal(await rideHeight(), departureHeight, 'changing phase text must not resize the ride');
+    await save('descent');
+    await step(10, 300);
+    assert.equal(await page.locator('#ride-phase').textContent(), 'Touchdown');
+    assert.equal(await page.locator('#site').textContent(), '', 'the animation has not handed off the observer');
+    await save('touchdown');
+    await step(18, 300);
+    await inEarthSky(page);
+    assert.equal(await page.locator('#site').textContent(), name);
+    await page.getByRole('status').getByText(`Landed at ${name}.`, { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Playback speed').inputValue(), '60');
+    assert.equal(Date.parse(await clock(page)) - before, (7 + 10 + 10 + 18) * 300 * 60);
+    await save('earth-sky');
+    if (!phone) {
+      await openPanel(page, 'Travel');
+      await button(page, 'Apollo 11 · Near side').click();
+      assert.equal(await page.locator('#ride-phase').textContent(), 'Launch');
+      await skipRide(page).click();
+      await heading(page, 'Lunar sky');
+      await openPanel(page, 'Travel');
+      await button(page, 'Return to Earth').click();
+      await skipRide(page).click();
+      await heading(page, 'Surface sky');
+      assert.equal(await page.locator('#site').textContent(), 'Tokyo');
+    }
+    assert.deepEqual(errors, []);
+    assert.deepEqual(requests, ['', 'styles.css', 'app.js'].map(path => ['GET', url + path]));
+  });
+}
+
+test('station landing permission is opt-in and Back and demo supersede pending coordinates', async t => {
+  const { page, errors } = await opened(t, { keepWelcome: true }, () => {
+    window.locationRequests = [];
+    navigator.geolocation.getCurrentPosition = (resolve, reject) => window.locationRequests.push({ resolve, reject });
+  });
+  await openEarthLanding(page);
+  assert.equal(await page.evaluate(() => window.locationRequests.length), 0);
+  await button(page, 'Use my location').click();
+  await page.evaluate(() => window.locationRequests[0].reject({ code: 1 }));
+  await earthLandingDialog(page).getByRole('status').getByText(/permission was not granted/).waitFor();
+  assert.ok(await button(page, 'Pick a place').isEnabled());
+  await button(page, 'Use my location').click();
+  await button(page, 'Back').click();
+  await page.evaluate(() => window.locationRequests[1].resolve({ coords: { latitude: 1, longitude: 2 } }));
+  await welcomeTravelDialog(page).waitFor();
+  await button(page, 'Earth').click();
+  await button(page, 'Pick a place').click();
+  await button(page, 'Use my location').click();
+  await button(page, 'Cancel').click();
+  await page.evaluate(() => window.locationRequests[2].resolve({ coords: { latitude: 1, longitude: 2 } }));
+  await earthLandingDialog(page).waitFor();
+  await button(page, 'Use my location').click();
+  await button(page, 'Try demo sky').click();
+  await page.evaluate(() => window.locationRequests[3].resolve({ coords: { latitude: 1, longitude: 2 } }));
+  await confirmEarthDialog(page).getByText('Reykjavík · demo sky', { exact: true }).waitFor();
+  await button(page, 'Launch to Earth').click();
+  await skipRide(page).click();
+  await inEarthSky(page);
+  assert.equal(await page.locator('#site').textContent(), 'Reykjavík · demo sky');
+  assert.equal(await clock(page), fixed);
+  assert.deepEqual(errors, []);
+});
+
+test('device landing is confirmed before a reduced-motion launch installs the observer', async t => {
+  const { page, errors, requests } = await opened(t, {
+    keepWelcome: true, reducedMotion: 'reduce',
+    permissions: ['geolocation'], geolocation: { latitude: 38.722, longitude: -9.139 },
+  });
+  await openEarthLanding(page);
+  await button(page, 'Use my location').click();
+  await confirmEarthDialog(page).getByText('38.722°, -9.139°', { exact: true }).waitFor();
+  assert.equal(await page.locator('#site').textContent(), '');
+  await button(page, 'Launch to Earth').click();
+  await inEarthSky(page);
+  assert.equal(await rocket(page).isVisible(), false);
+  assert.equal(await page.locator('#site').textContent(), 'Your location');
+  assert.equal(await page.locator('#coordinates').textContent(), '38.722°, -9.139°');
+  assert.equal(await clock(page), fixed);
+  assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]), [0, 0, '']);
+  assert.deepEqual(requests, ['', 'styles.css', 'app.js'].map(path => ['GET', url + path]));
+  assert.deepEqual(errors, []);
+});
+
+test('station picker reuses the globe and coordinate form without installing a draft site', async t => {
+  const { page, errors } = await opened(t, { keepWelcome: true, reducedMotion: 'reduce' });
+  await openEarthLanding(page);
+  await button(page, 'Pick a place').click();
+  const pin = button(page, 'Place globe pin');
+  await pin.click();
+  await heading(page, 'Pick a globe location');
+  await region(page).press('Escape');
+  await earthLandingDialog(page).waitFor();
+  assert.ok(await hasFocus(pin));
+  await pin.click();
+  await region(page).press('Enter');
+  await confirmEarthDialog(page).getByText('Globe pin', { exact: true }).waitFor();
+  assert.equal(await page.locator('#site').textContent(), '');
+  await button(page, 'Change landing site').click();
+  await page.getByText('Enter coordinates', { exact: true }).click();
+  await page.getByLabel('Latitude').fill('-12');
+  await page.getByLabel('Longitude').fill('45');
+  await button(page, 'Set coordinates').click();
+  await confirmEarthDialog(page).getByText('-12.000°, 45.000°', { exact: true }).waitFor();
+  await button(page, 'Launch to Earth').click();
+  await inEarthSky(page);
+  assert.equal(await page.locator('#site').textContent(), 'Manual coordinates');
+  assert.equal(await page.locator('#coordinates').textContent(), '-12.000°, 45.000°');
+  assert.deepEqual(errors, []);
+});
+
+test('actual context loss in the station ride cannot turn Skip into an arrival', async t => {
+  const { page, errors } = await opened(t, { keepWelcome: true });
+  await openEarthLanding(page);
+  await button(page, 'Try demo sky').click();
+  await button(page, 'Launch to Earth').click();
+  await heading(page, 'Rocket ride');
+  await page.locator('#space').evaluate(canvas => {
+    canvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext();
+    document.getElementById('skip-ride').click();
+  });
+  await confirmEarthDialog(page).getByRole('status').getByText(/interrupted before arrival/).waitFor();
+  assert.equal(await page.locator('#site').textContent(), '');
+  assert.equal(await button(page, 'Launch to Earth').isVisible(), false);
+  assert.equal(await flag(page).isVisible(), false);
+  assert.equal(await page.locator('#landing-arrival').isVisible(), false);
+  assert.ok(await hasFocus(button(page, 'Open Earth sky without a ride'), false));
+  assert.equal(await clock(page), fixed);
+  await button(page, 'Open Earth sky without a ride').click();
+  await inEarthSky(page);
+  assert.equal(await page.locator('#site').textContent(), 'Reykjavík · demo sky');
+  assert.equal(await flag(page).isVisible(), false);
+  assert.equal(await page.locator('#landing-arrival').isVisible(), false);
   assert.deepEqual(errors, []);
 });
 

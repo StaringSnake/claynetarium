@@ -29,6 +29,9 @@ const solar = { focus: 0, radius: FULL_SYSTEM, ...SOLAR_ORIENTATION };
 const solarBody = $('solar-body'), welcome = $('solar-welcome'), explore = $('explore-solar');
 const welcomeHome = $('welcome-home'), welcomeDestinations = $('welcome-destinations');
 const welcomeTravel = $('welcome-travel'), welcomeEarth = $('welcome-earth'), welcomeBack = $('welcome-back');
+const earthPicker = $('earth-picker'), landingPicker = $('landing-picker');
+const launchEarth = $('launch-earth'), openLandingSky = $('open-landing-sky');
+let choosingLanding = false, landingSite = null;
 const solarPaths = $('solar-paths');
 let showSolarPaths = true, pendingSolarHover;
 let solarSample, solarInstant, solarSampleTime;
@@ -84,15 +87,20 @@ function notice(id, message) {
 
 function noGlobe() {
   const needsLocation = !site;
-  const interrupted = Boolean(ride);
+  const stationRide = Boolean(ride?.stationLanding);
   const wasInWelcome = welcome.open;
   if (wasInWelcome) welcome.close();
   clearSolarHover();
   globe = rocket = solarRenderer = null; mode = 'surface'; flight = null;
-  if (interrupted) cancelRide('3D was interrupted. You are still at the departure site and your clock was not reset.');
+  if (ride) cancelRide(stationRide ? '3D was interrupted before arrival. You can open the selected sky without a ride.' :
+    '3D was interrupted. You are still at the departure site and your clock was not reset.');
   showCompatibility();
   setPin(false);
-  if (needsLocation) showPanel($('location-toggle'), wasInWelcome || document.activeElement !== document.body);
+  if (stationRide) return;
+  if (choosingLanding) {
+    if (landingSite) confirmLanding(landingSite, '3D is unavailable. You can open the selected sky without a ride.');
+    else showLandingPicker();
+  } else if (needsLocation) showPanel($('location-toggle'), wasInWelcome || document.activeElement !== document.body);
 }
 
 const skyRenderer = skyView(skyCanvas);
@@ -143,6 +151,11 @@ function cancelLocation() {
 
 function selectSite(next, message = '') {
   if (lunarSite || ride) return;
+  if (choosingLanding) {
+    confirmLanding(next);
+    return;
+  }
+  notice('landing-arrival', '');
   const firstSite = !site;
   if (firstSite || site.lat !== next.lat || site.lon !== next.lon) resetTelescope();
   // Capture the instant under the old clock before swapping civil rules.
@@ -335,16 +348,21 @@ function viewControls() {
   setTelescope(showTelescope && telescopeActive, showTelescope);
   $('rocket-ride').hidden = $('skip-ride').hidden = !ride;
   $('arrival-flag').hidden = !arrival || inSpace || Boolean(flight || ride);
+  $('landing-arrival').hidden = mode !== 'surface' || Boolean(flight || ride) || !$('landing-arrival').textContent;
   $('lunar-destinations').hidden = !globe || inSpace || Boolean(flight || ride || lunarSite);
-  $('view-name').textContent = !site ? (inSolar ? 'Solar System' : inSpace ? 'Pick a globe location' : 'Earth location') :
-    ride ? 'Rocket ride' : flight ? (flight.toSpace ? 'Lifting off' : 'Returning to surface') :
+  $('view-name').textContent = ride ? 'Rocket ride' :
+    !site ? (inSolar ? 'Solar System' : inSpace ? 'Pick a globe location' : 'Earth location') :
+    flight ? (flight.toSpace ? 'Lifting off' : 'Returning to surface') :
       inSpace ? 'Globe view' : lunarSite ? 'Lunar sky' : 'Surface sky';
   $('close-globe').hidden = Boolean(site) || !inSpace;
+  $('close-globe').textContent = choosingLanding ? 'Back to landing sites' : 'Back to Solar System';
   $('flight').hidden = !site || Boolean(lunarSite || ride);
   $('bearing').hidden = !site || Boolean(ride);
   $('flight').textContent = inSpace ? 'Return to surface ↓' : 'Lift off ↗';
   $('flight').disabled = !globe || Boolean(flight);
   $('travel-toggle').hidden = !site || Boolean(flight || ride);
+  $('location-toggle').hidden = Boolean(ride?.stationLanding);
+  $('scene-controls').hidden = choosingLanding && inSpace;
   $('return-earth').hidden = !lunarSite;
   if (openPanel?.hidden) showPanel(null);
   $('pin').disabled = !globe || Boolean(flight || ride);
@@ -352,7 +370,7 @@ function viewControls() {
   $('solar-zoom-preset').hidden = solarBody.hidden = $('solar-labels').hidden = !inSolar;
   $('solar-path-controls').hidden = !inSolar;
   if (!inSolar) for (const id of ['zoom-in', 'zoom-out']) $(id).removeAttribute('aria-disabled');
-  $('time-toggle').hidden = !site && !inSolar;
+  $('time-toggle').hidden = !site && !inSolar && !ride?.stationLanding;
   $('orbit-tools').hidden = !site || !inSpace || Boolean(flight || ride);
   $('overview').setAttribute('aria-pressed', String(orbit.overview));
   $('view-badge').hidden = !inSolar && (!site || !inSpace || Boolean(flight || ride));
@@ -383,14 +401,69 @@ function dismissWelcome() {
   solarBody.focus({ preventScroll: true });
 }
 
-function showWelcomeDestinations(show) {
-  welcomeHome.hidden = show;
-  welcomeDestinations.hidden = !show;
-  welcome.setAttribute('aria-labelledby', show ? 'destinations-title' : 'welcome-title');
-  welcome.setAttribute('aria-describedby', show ? 'destinations-intro' : 'welcome-intro');
-  $('welcome-route-status').textContent = '';
+function showWelcomeStep(step, title, intro, focus) {
+  for (const section of [welcomeHome, welcomeDestinations, $('welcome-landing'), $('welcome-confirm')]) {
+    section.hidden = section !== step;
+  }
+  welcome.setAttribute('aria-labelledby', title);
+  welcome.setAttribute('aria-describedby', intro);
+  if (!welcome.open) welcome.showModal();
   welcome.scrollTop = 0;
-  (show ? welcomeEarth : welcomeTravel).focus();
+  focus.focus();
+}
+
+function showWelcomeDestinations(show) {
+  resetLandingPicker();
+  $('welcome-route-status').textContent = '';
+  if (show) showWelcomeStep(welcomeDestinations, 'destinations-title', 'destinations-intro', welcomeEarth);
+  else showWelcomeStep(welcomeHome, 'welcome-title', 'welcome-intro', welcomeTravel);
+}
+
+function resetLandingPicker() {
+  choosingLanding = false;
+  clearLandingSite();
+  if (earthPicker.parentElement !== landingPicker) return;
+  cancelLocation();
+  notice('location-status', '');
+  $('pick-place').setAttribute('aria-expanded', 'false');
+  $('place-picker').hidden = true;
+  $('location-panel').append(earthPicker);
+}
+
+function clearLandingSite() {
+  landingSite = null;
+  $('landing-name').textContent = $('landing-coordinates').textContent = '';
+}
+
+function showLandingPicker(focus = $('pick-place')) {
+  choosingLanding = true;
+  clearLandingSite();
+  cancelLocation();
+  landingPicker.append(earthPicker);
+  $('landing-intro').textContent = globe ? 'Pick where you want to land. Your observer won’t change until you arrive.' :
+    '3D is unavailable. Choose a site to open its Earth sky directly.';
+  notice('location-status', '');
+  showWelcomeStep($('welcome-landing'), 'landing-title', 'landing-intro', focus);
+}
+
+function confirmLanding(next, message = '') {
+  cancelLocation();
+  choosingLanding = true;
+  landingSite = next;
+  if (mode === 'globe') {
+    mode = 'solar';
+    setPin(false);
+  }
+  $('landing-name').textContent = next.name;
+  $('landing-coordinates').textContent = `${next.lat.toFixed(3)}°, ${next.lon.toFixed(3)}°`;
+  const canLaunch = Boolean(globe && mode === 'solar');
+  if (canLaunch && !motion.matches) globe.surfaces.request(false);
+  $('launch-intro').textContent = canLaunch ? 'From the alien cheese station to:' : 'Selected Earth sky:';
+  launchEarth.hidden = !canLaunch;
+  openLandingSky.hidden = canLaunch && !message;
+  openLandingSky.classList.toggle('primary', !canLaunch);
+  notice('launch-status', message);
+  showWelcomeStep($('welcome-confirm'), 'launch-title', 'launch-intro landing-name', canLaunch ? launchEarth : openLandingSky);
 }
 
 function solarPresetRadius() {
@@ -439,16 +512,38 @@ solarPaths.addEventListener('click', () => {
 explore.addEventListener('click', dismissWelcome);
 welcomeTravel.addEventListener('click', () => showWelcomeDestinations(true));
 welcomeBack.addEventListener('click', () => showWelcomeDestinations(false));
-welcomeEarth.addEventListener('click', () => {
-  $('welcome-route-status').textContent = 'The Earth ride isn’t available yet. To see the Earth sky, choose Explore, then Location.';
+welcomeEarth.addEventListener('click', () => showLandingPicker());
+$('landing-back').addEventListener('click', () => {
+  if (globe) showWelcomeDestinations(true);
+  else {
+    resetLandingPicker();
+    welcome.close();
+    showPanel($('location-toggle'));
+  }
+});
+$('change-landing').addEventListener('click', () => showLandingPicker());
+launchEarth.addEventListener('click', () => {
+  if (landingSite) startRide(null, landingSite);
+});
+openLandingSky.addEventListener('click', () => {
+  if (!landingSite) return;
+  const next = landingSite;
+  resetLandingPicker();
+  welcome.close();
+  selectSite(next);
 });
 $('welcome-moon').addEventListener('click', () => {
   $('welcome-route-status').textContent = 'The Moon ride from the station isn’t available yet.';
 });
+function backFromWelcome() {
+  if (!$('welcome-confirm').hidden) showLandingPicker();
+  else if (choosingLanding) $('landing-back').click();
+  else if (welcomeDestinations.hidden) dismissWelcome();
+  else showWelcomeDestinations(false);
+}
 welcome.addEventListener('cancel', event => {
   event.preventDefault();
-  if (welcomeDestinations.hidden) dismissWelcome();
-  else showWelcomeDestinations(false);
+  backFromWelcome();
 });
 welcome.addEventListener('pointerdown', event => {
   if (event.target !== welcome) return;
@@ -459,14 +554,22 @@ welcome.addEventListener('pointerdown', event => {
   }
 });
 document.addEventListener('keydown', event => {
-  if (!welcome.open || event.key !== 'Tab' || event.defaultPrevented) return;
+  if (!welcome.open || event.defaultPrevented) return;
+  if (event.key === 'Escape') {
+    // Consecutive native close requests can become non-cancelable.
+    event.preventDefault();
+    backFromWelcome();
+    return;
+  }
+  if (event.key !== 'Tab') return;
   // Keep Tab in the dialog, including at the edges where focus could leave for browser chrome.
-  const first = welcomeDestinations.hidden ? explore : welcomeEarth;
-  const last = welcomeDestinations.hidden ? welcomeTravel : welcomeBack;
+  const controls = [...welcome.querySelectorAll('button, input, select, summary')]
+    .filter(control => !control.disabled && control.getClientRects().length);
+  const first = controls[0], last = controls.at(-1);
   if (welcome.contains(event.target) && event.target !== welcome &&
       event.target !== (event.shiftKey ? first : last)) return;
   event.preventDefault();
-  (event.shiftKey ? last : first).focus();
+  (event.shiftKey ? last : first)?.focus();
 });
 $('solar-zoom-preset').addEventListener('click', () => centerSolar(0, { radius: solarPresetRadius() }));
 
@@ -491,13 +594,22 @@ function fly(toSpace, placePin = false) {
   viewControls();
 }
 
-function startRide(destination) {
-  if (ride || flight || (destination ? !site || lunarSite || !globe : !lunarSite)) return;
+function startRide(destination, stationLanding = null) {
+  if (ride || flight) return;
+  if (stationLanding) {
+    if (!globe || mode !== 'solar' || site) return;
+  } else if (destination ? !site || lunarSite || !globe : !lunarSite) return;
   if (pendingLocation) notice('location-status', '');
   cancelLocation();
   notice('travel-status', '');
+  notice('landing-arrival', '');
   showPanel(null, false);
-  ride = { destination, elapsed: 0, lastFrame: null };
+  ride = { destination, stationLanding, elapsed: 0, lastFrame: null };
+  if (stationLanding) {
+    resetLandingPicker();
+    welcome.close();
+    mode = 'ride';
+  }
   setTelescope(false, false);
   arrival = false;
   if (motion.matches || !globe) {
@@ -507,17 +619,23 @@ function startRide(destination) {
   }
   try {
     rocket ??= rocketView(globe.renderer, globe.surfaces);
-    rocket.begin(site, destination ?? lunarSite, !destination);
+    if (stationLanding) rocket.beginFromCheeseStation(stationLanding);
+    else rocket.begin(site, destination ?? lunarSite, !destination);
     rocket.resize(width, height, dpi, desktopRideBuffer);
     rocket.draw(0);
   } catch (error) {
     console.error('Unable to start the rocket scene', error);
-    cancelRide('The 3D ride could not start. Your departure site and clock are unchanged.');
+    cancelRide(stationLanding ? 'The 3D ride could not start. Try launching again or open the selected sky without a ride.' :
+      'The 3D ride could not start. Your departure site and clock are unchanged.');
     return;
   }
-  for (const id of ['earth-location-actions', 'place-picker', 'location-status']) $(id).hidden = true;
-  $('ride-phase').textContent = 'Launch';
-  $('ride-route').textContent = `${(lunarSite ?? site).name} → ${(destination ?? site).name}`;
+  if (!stationLanding) {
+    for (const id of ['earth-location-actions', 'place-picker', 'location-status']) $(id).hidden = true;
+  }
+  $('ride-phase').textContent = stationLanding ? 'Station departure' : 'Launch';
+  $('rocket-ride').classList.toggle('station-route', Boolean(stationLanding));
+  $('ride-route').textContent = stationLanding ? `Alien cheese station → ${stationLanding.name}` :
+    `${(lunarSite ?? site).name} → ${(destination ?? site).name}`;
   viewControls();
   $('skip-ride').focus({ preventScroll: true });
   $('skip-ride').scrollIntoView({ block: 'nearest' });
@@ -529,8 +647,16 @@ function restoreSiteControls() {
 }
 
 function cancelRide(message) {
+  const stationLanding = ride.stationLanding;
   ride = null;
   globe?.resize(width, height, dpi);
+  if (stationLanding) {
+    mode = globe ? 'solar' : 'surface';
+    showPanel(null, false);
+    viewControls();
+    confirmLanding(stationLanding, message);
+    return;
+  }
   restoreSiteControls();
   notice('travel-status', message);
   viewControls();
@@ -538,6 +664,19 @@ function cancelRide(message) {
 }
 
 function finishRide(staticFlag = true) {
+  if (ride.stationLanding) {
+    // The browser marks the context lost before delivering the loss event.
+    if (globe.renderer.getContext().isContextLost()) return;
+    const next = ride.stationLanding;
+    ride = null;
+    mode = 'surface';
+    arrival = staticFlag;
+    globe.resize(width, height, dpi);
+    selectSite(next);
+    notice('landing-arrival', `Landed at ${next.name}.`);
+    view.focus({ preventScroll: true });
+    return;
+  }
   advance();
   lunarSite = ride.destination;
   resetTelescope();
@@ -592,7 +731,6 @@ function draw(real) {
     dirty = false;
     return;
   }
-  if (!site && mode !== 'globe') return;
   if (ride) {
     // Slow or backgrounded browsers can take longer, but must not jump over
     // touchdown or the burst. This does not affect the simulation clock.
@@ -601,11 +739,19 @@ function draw(real) {
     const elapsed = ride.elapsed;
     if (motion.matches || elapsed >= rideDuration) finishRide(motion.matches);
     else {
-      const phase = rocket.draw(elapsed);
+      let phase;
+      try { phase = rocket.draw(elapsed); }
+      catch (error) {
+        if (!ride.stationLanding) throw error;
+        console.error('Unable to render the rocket scene', error);
+        cancelRide('The 3D ride stopped before arrival. Try again or open the selected sky without a ride.');
+        return;
+      }
       if ($('ride-phase').textContent !== phase) $('ride-phase').textContent = phase;
       return;
     }
   }
+  if (!site && mode !== 'globe') return;
   let progress = mode === 'globe' ? 1 : 0;
   if (flight) {
     const t = flight.duration ? clamp((real - flight.start) / flight.duration, 0, 1) : 1;
@@ -677,11 +823,19 @@ $('locate').addEventListener('click', () => {
 function closeGlobePreview() {
   if (site || mode !== 'globe') return;
   mode = 'solar'; setPin(false);
+  if (choosingLanding) {
+    showLandingPicker($('pin'));
+    return;
+  }
   showPanel($('location-toggle'), false);
   $('pin').focus();
 }
 function showPicker(open) {
   if (site) return;
+  if (!open && choosingLanding) {
+    cancelLocation();
+    notice('location-status', '');
+  }
   if (!open) closeGlobePreview();
   $('pick-place').setAttribute('aria-expanded', String(open));
   $('place-picker').hidden = !open;
@@ -769,6 +923,10 @@ $('pin').addEventListener('click', () => {
     spaceInstant = undefined;
     updateSpace();
     Object.assign(orbit, { theta: space.spin, latitude: .18, distance: 4.3, focus: 'earth', overview: false });
+    if (choosingLanding) {
+      cancelLocation();
+      welcome.close();
+    }
     mode = 'globe'; setPin(true);
   } else if (mode === 'surface') fly(true, true);
   else {
