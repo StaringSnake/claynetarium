@@ -21,7 +21,7 @@
         <div class="view-actions">
           <button id="skip-ride" class="primary" type="button" hidden>Skip ride</button>
           <button id="close-globe" type="button" hidden>Back to Solar System</button>
-          <div class="actions" role="group" aria-label="Scene controls">
+          <div class="actions" id="scene-controls" role="group" aria-label="Scene controls">
             <select id="solar-body" aria-label="Center on a Solar System body" hidden></select>
             <button id="location-toggle" type="button" aria-controls="location-panel" aria-expanded="false">Location</button>
             <button id="time-toggle" type="button" aria-controls="clock-panel" aria-expanded="false" hidden>Time</button>
@@ -42,7 +42,7 @@
         </div>
         <div id="welcome-destinations" hidden>
           <h2 id="destinations-title">Travel</h2>
-          <p id="destinations-intro">Guided rides depart from the alien cheese station. Neither route is available yet.</p>
+          <p id="destinations-intro">Guided rides depart from the alien cheese station.</p>
           <div class="actions">
             <button id="welcome-earth" type="button">Earth</button>
             <button id="welcome-moon" type="button">Moon</button>
@@ -50,38 +50,58 @@
           </div>
           <p class="muted" id="welcome-route-status" role="status"></p>
         </div>
+        <div id="welcome-landing" hidden>
+          <h2 id="landing-title">Choose an Earth landing site</h2>
+          <p id="landing-intro">Pick where you want to land. Your observer won’t change until you arrive.</p>
+          <div id="landing-picker"></div>
+          <div class="actions"><button id="landing-back" type="button">Back</button></div>
+        </div>
+        <div id="welcome-confirm" hidden>
+          <h2 id="launch-title">Confirm Earth landing</h2>
+          <p id="launch-intro">From the alien cheese station to:</p>
+          <p class="readout" id="landing-name"></p>
+          <p class="muted" id="landing-coordinates"></p>
+          <p class="notice" id="launch-status" role="status" hidden></p>
+          <div class="actions">
+            <button id="launch-earth" class="primary" type="button">Launch to Earth</button>
+            <button id="open-landing-sky" type="button" hidden>Open Earth sky without a ride</button>
+            <button id="change-landing" type="button">Change landing site</button>
+          </div>
+        </div>
       </dialog>
       <section class="panel" id="location-panel" aria-labelledby="site-title" hidden>
         <div class="panel-head"><h2 id="site-title">Location</h2><button type="button" class="panel-close" aria-label="Close Location">Close</button></div>
         <p id="choose-site">Choose a location to see the sky from Earth.</p>
         <p class="readout" id="site" hidden></p>
         <p class="muted" id="coordinates" hidden></p>
-        <div class="actions" id="earth-location-actions">
-          <button id="pick-place" class="primary" type="button" aria-expanded="false" aria-controls="place-picker">Pick a place</button>
-          <button id="locate" type="button">Use my location</button>
-          <button id="demo" type="button">Try demo sky</button>
-        </div>
-        <p id="location-status" class="notice" role="status" hidden></p>
-        <div id="place-picker" hidden>
-          <div class="actions">
-            <button id="pin" type="button" aria-pressed="false" disabled>Place globe pin</button>
-            <button id="cancel-place" type="button">Cancel</button>
+        <div id="earth-picker">
+          <div class="actions" id="earth-location-actions">
+            <button id="pick-place" class="primary" type="button" aria-expanded="false" aria-controls="place-picker">Pick a place</button>
+            <button id="locate" type="button">Use my location</button>
+            <button id="demo" type="button">Try demo sky</button>
           </div>
-          <form id="city-form">
-            <label for="city-search">Search built-in cities</label>
-            <input id="city-search" type="search" placeholder="e.g. Tokyo" maxlength="80" autocomplete="off">
-            <label for="city-results" class="sr-only">Matching cities</label>
-            <div class="search-row"><select id="city-results"></select><button id="city-select" type="submit">Select</button></div>
-          </form>
-          <details><summary>Enter coordinates</summary>
-            <form id="coordinate-form">
-              <div class="coordinate-row">
-                <label>Latitude <input name="lat" type="number" min="-90" max="90" step="any" required></label>
-                <label>Longitude <input name="lon" type="number" min="-180" max="180" step="any" required></label>
-              </div>
-              <button type="submit">Set coordinates</button>
+          <p id="location-status" class="notice" role="status" hidden></p>
+          <div id="place-picker" hidden>
+            <div class="actions">
+              <button id="pin" type="button" aria-pressed="false" disabled>Place globe pin</button>
+              <button id="cancel-place" type="button">Cancel</button>
+            </div>
+            <form id="city-form">
+              <label for="city-search">Search built-in cities</label>
+              <input id="city-search" type="search" placeholder="e.g. Tokyo" maxlength="80" autocomplete="off">
+              <label for="city-results" class="sr-only">Matching cities</label>
+              <div class="search-row"><select id="city-results"></select><button id="city-select" type="submit">Select</button></div>
             </form>
-          </details>
+            <details><summary>Enter coordinates</summary>
+              <form id="coordinate-form">
+                <div class="coordinate-row">
+                  <label>Latitude <input name="lat" type="number" min="-90" max="90" step="any" required></label>
+                  <label>Longitude <input name="lon" type="number" min="-180" max="180" step="any" required></label>
+                </div>
+                <button type="submit">Set coordinates</button>
+              </form>
+            </details>
+          </div>
         </div>
       </section>
 
@@ -189,10 +209,11 @@
       </div>
       </div>
       <div class="view-foot">
-        <p id="rocket-ride" class="muted" hidden><strong id="ride-phase"></strong> · <span id="ride-route"></span></p>
+        <p id="rocket-ride" class="muted" hidden><strong id="ride-phase"></strong><span aria-hidden="true"> · </span><span id="ride-route"></span></p>
         <p class="muted" id="pin-help" hidden></p>
         <p class="notice" id="pin-status" role="status" hidden></p>
         <p class="notice" id="travel-status" role="status" hidden></p>
+        <p class="muted" id="landing-arrival" role="status" hidden></p>
         <p class="notice" id="compatibility" role="status" hidden></p>
         <div class="telescope" id="telescope" role="group" aria-label="Surface telescope" hidden>
           <button class="primary" id="telescope-toggle" type="button" aria-expanded="false" aria-controls="telescope-controls">Telescope</button>

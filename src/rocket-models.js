@@ -138,3 +138,41 @@ export function cheeseAlien(clay) {
   }
   return alien;
 }
+
+export function cheeseStation(clay) {
+  const station = new T.Group();
+  const cheese = clay('#f8b64f'), rind = clay('#bb6533'), holes = clay('#8d4e31');
+  const shell = clay('#a7aca3'), deck = clay('#525971');
+  const glass = clay('#354b79'), trim = clay('#72999f');
+  const wedge = new T.Shape();
+  wedge.moveTo(-2.8, -.75); wedge.lineTo(2.6, -.75);
+  wedge.quadraticCurveTo(2.87, -.55, 2.59, -.23);
+  wedge.lineTo(-1.64, 1.58); wedge.quadraticCurveTo(-2.23, 1.81, -2.39, 1.16);
+  wedge.closePath();
+  piece(station, roundedShape(wedge, 2.64, .18), cheese, 0, -1.02, -1.5);
+  for (const [x, y, radius] of [[-1.54, -.19, .44], [-.55, -.96, .31], [.48, -.75, .35], [-1.94, -1.17, .23]]) {
+    piece(station, ball, rind, x, y, 1.25, radius, radius * .84, .12);
+    piece(station, ball, holes, x + .02, y + .02, 1.31, radius * .73, radius * .58, .073);
+  }
+  piece(station, ball, shell, -.97, .5, -.72, .56, .57, .58);
+  piece(station, ball, trim, -.97, .67, -.57, .45, .44, .47);
+  // Launch deck: the rocket stands at y=0, just in front of the station body.
+  const pad = new T.CylinderGeometry(1.87, 1.64, .22, 28);
+  piece(station, pad, deck, 0, -.11, 0);
+  piece(station, ring, shell, 0, -.032, 0, 1.72, 1.72, .31).rotation.x = -Math.PI / 2;
+
+  const box = new T.BoxGeometry(1, 1, 1);
+  for (const side of [-1, 1]) {
+    piece(station, box, shell, side * 2.67, -1.24, -.9, 1.7, .16, .18);
+    const wing = new T.Group();
+    wing.position.set(side * 3.57, -1.22, -.9);
+    wing.rotation.x = .32;
+    station.add(wing);
+    piece(wing, box, shell, 0, 0, 0, 1.54, 1.23, .11);
+    for (const x of [-.47, 0, .47]) {
+      piece(wing, box, glass, x, 0, .073, .44, 1.11, .075);
+      piece(wing, box, trim, x, 0, .113, .43, .035, .02);
+    }
+  }
+  return station;
+}
